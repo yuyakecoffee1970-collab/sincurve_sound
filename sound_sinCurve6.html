@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>3重奏サウンドジェネレーター - ON/OFF機能付き</title>
+    <style>
+        body { font-family: sans-serif; text-align: center; background: #1a1a1a; color: #fff; margin: 0; padding: 20px; }
+        canvas { background: #111; border: 1px solid #333; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+        .container { display: flex; flex-direction: column; align-items: center; gap: 15px; max-width: 800px; margin: 0 auto; }
+        .controls { padding: 15px; background: #2a2a2a; width: 100%; box-sizing: border-box; border-radius: 8px; }
+        .eq-group { display: flex; align-items: center; justify-content: center; gap: 12px; margin-bottom: 8px; padding: 5px; border-radius: 4px; }
+        .eq-group.eq1 { border-left: 5px solid #00adb5; }
+        .eq-group.eq2 { border-left: 5px solid #28a745; }
+        .eq-group.eq3 { border-left: 5px solid #e83e8c; }
+        label { font-weight: bold; min-width: 50px; }
+        button { padding: 10px 20px; font-weight: bold; cursor: pointer; background: #00adb5; border: none; color: white; border-radius: 4px; }
+        button:hover { background: #00f2fe; }
+        .play-btn { background: #ff5722; font-size: 16px; padding: 12px 24px; }
+        .play-btn:hover { background: #ff7043; }
+        input[type="text"] { padding: 8px; width: 320px; font-size: 15px; border-radius: 4px; border: 1px solid #555; background: #333; color: #fff; text-align: center; }
+        input[type="checkbox"] { transform: scale(1.3); cursor: pointer; }
+        .sliders { display: flex; justify-content: center; gap: 20px; margin-top: 10px; }
+        .error { color: #ff5722; font-size: 14px; }
+        .hint { color: #aaa; font-size: 13px; }
+    </style>
+</head>
+<body>
+
+    <h1>3自由曲線サウンドジェネレーター</h1>
+    
+    <div class="container">
+        <button id="playBtn" class="play-btn">音を鳴らす / 止める</button>
+        
+        <div class="controls">
+            <div class="eq-group eq1">
+                <input type="checkbox" id="chk1" checked>
+                <label style="color: #00adb5;" for="chk1">式 1:</label>
+                <span>y = </span><input type="text" id="eqInput1" value="A * Math.sin(f * x - t)">
+            </div>
+            <div class="eq-group eq2">
+                <input type="checkbox" id="chk2" checked>
+                <label style="color: #28a745;" for="chk2">式 2:</label>
+                <span>y = </span><input type="text" id="eqInput2" value="A * 0.5 * Math.sin(f * 2 * x - t)">
+            </div>
+            <div class="eq-group eq3">
+                <input type="checkbox" id="chk3" checked>
+                <label style="color: #e83e8c;" for="chk3">式 3:</label>
+                <span>y = </span><input type="text" id="eqInput3" value="A * 0.3 * Math.sin(f * 3 * x - t)">
+            </div>
+
+            <button id="updateEqBtn">すべての数式を適用</button>
+            <div id="errorMsg" class="error"></div>
+            <div class="hint">変数: <b>x</b>, <b>t</b> (時間), <b>f</b> (周波数倍率), <b>A</b> (最大振幅)</div>
+            
+            <div class="sliders">
+                <label>周波数倍率 (f): <input type="range" id="freqSlider" min="0.5" max="5.0" step="0.1" value="1.0"> <span id="freqVal">1.0</span></label>
+                <label>最大振幅 (A): <input type="range" id="ampSlider" min="0" max="1" step="0.1" value="0.5"> <span id="ampVal">0.5</span></label>
+            </div>
+        </div>
+
+        <canvas id="graphCanvas" width="700" height="350"></canvas>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('graphCanvas');
+        const ctx = canvas.getContext('2d');
+        const playBtn = document.getElementById('playBtn');
+        const freqSlider = document.getElementById('freqSlider');
+        const ampSlider = document.getElementById('ampSlider');
+        const freqVal = document.getElementById('freqVal');
+        const ampVal = document.getElementById('ampVal');
+        const updateEqBtn = document.getElementById('updateEqBtn');
+        const errorMsg = document.getElementById('errorMsg');
+
+        const eqInputs = [
+            document.getElementById('eqInput1'),
+            document.getElementById('eqInput2'),
+            document.getElementById('eqInput3')
+        ];
+
+        // チェックボックスの要素を取得
+        const checkboxes = [
+            document.getElementById('chk1'),
+            document.getElementById('chk2'),
+            document.getElementById('chk3')
+        ];
+
+        let audioCtx = null;
+        let scriptNode = null;
+        let gainNode = null;
+        let isPlaying = false;
+        let phase = 0;
+        const baseHz = 440;
+
+        let customFunctions = [
+            new Function('x', 't', 'f', 'A', 'return A * Math.sin(f * x - t);'),
+            new Function('x', 't', 'f', 'A', 'return A * 0.5 * Math.sin(f * 2 * x - t);'),
+            new Function('x', 't', 'f', 'A', 'return A * 0.3 * Math.sin(f * 3 * x - t);')
+        ];
+
+        function updateAllEquations() {
+            let newFns = [];
+            errorMsg.textContent = "";
+
+            for (let i = 0; i < 3; i++) {
+                const formula = eqInputs[i].value.trim();
+                const safeFormula = formula === "" ? "0" : formula;
+                try {
+                    const testFn = new Function('x', 't', 'f', 'A', `return ${safeFormula};`);
+                    testFn(0, 0, 1, 1);
+                    newFns.push(testFn);
+                } catch (e) {
+                    errorMsg.textContent = `式 ${i + 1} にエラーがあります。`;
+                    return;
+                }
+            }
+            customFunctions = newFns;
+        }
+
+        // グラフ描画ヘルパー（チェック状態を考慮するように修正）
+        function drawSingleGraph(fn, index, fValue, aValue, maxAmp, color, lineWidth) {
+            // 個別グラフの場合、チェックが外れていたら描画をスキップ
+            if (index !== null && !checkboxes[index].checked) return;
+
+            ctx.strokeStyle = color;
+            ctx.lineWidth = lineWidth;
+            ctx.beginPath();
+            const baseFrequency = 20;
+
+            for (let x = 0; x < canvas.width; x++) {
+                const angle = (x / canvas.width) * baseFrequency * Math.PI * 2;
+                let yVal = 0;
+
+                try {
+                    if (index === null) {
+                        // 合成波（白線）の計算：チェックがついている波だけを合計する
+                        for (let i = 0; i < 3; i++) {
+                            if (checkboxes[i].checked) {
+                                yVal += customFunctions[i](angle, phase, fValue, aValue);
+                            }
+                        }
+                    } else {
+                        // 個別の波の計算
+                        yVal = fn(angle, phase, fValue, aValue);
+                    }
+                } catch(e) {}
+
+                const y = canvas.height / 2 - yVal * maxAmp;
+                if (x === 0) ctx.moveTo(x, y);
+                else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+        }
+
+        function animate() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            
+            ctx.strokeStyle = '#333';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(0, canvas.height / 2);
+            ctx.lineTo(canvas.width, canvas.height / 2);
+            ctx.stroke();
+
+            const fValue = parseFloat(freqSlider.value);
+            const aValue = parseFloat(ampSlider.value);
+            const maxCanvasAmplitude = canvas.height / 2 - 40;
+
+            // 各関数の描画（インデックスを渡してチェック状態を判定）
+            drawSingleGraph(customFunctions[0], 0, fValue, aValue, maxCanvasAmplitude, 'rgba(0, 173, 181, 0.4)', 2);
+            drawSingleGraph(customFunctions[1], 1, fValue, aValue, maxCanvasAmplitude, 'rgba(40, 167, 69, 0.4)', 2);
+            drawSingleGraph(customFunctions[2], 2, fValue, aValue, maxCanvasAmplitude, 'rgba(232, 62, 140, 0.4)', 2);
+
+            // 合成波（白）の描画（インデックスに null を指定）
+            drawSingleGraph(null, null, fValue, aValue, maxCanvasAmplitude, '#ffffff', 3);
+
+            if (isPlaying) {
+                phase += fValue * 0.05;
+            }
+
+            requestAnimationFrame(animate);
+        }
+
+        // オーディオ制御（チェック状態を考慮するように修正）
+        function toggleAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+
+            if (!isPlaying) {
+                scriptNode = audioCtx.createScriptProcessor(4096, 0, 1);
+                gainNode = audioCtx.createGain();
+
+                let audioPhase = 0;
+
+                scriptNode.onaudioprocess = function(audioProcessingEvent) {
+                    const outputBuffer = audioProcessingEvent.outputBuffer;
+                    const channelData = outputBuffer.getChannelData(0);
+                    
+                    const fValue = parseFloat(freqSlider.value);
+                    const aValue = parseFloat(ampSlider.value);
+
+                    for (let sample = 0; sample < outputBuffer.length; sample++) {
+                        const x = audioPhase * Math.PI * 2;
+                        
+                        let sampleVal = 0;
+                        try {
+                            // 【重要】チェックが入っている波の音だけを足し算する
+                            for (let i = 0; i < 3; i++) {
+                                if (checkboxes[i].checked) {
+                                    sampleVal += customFunctions[i](x, 0, fValue, aValue);
+                                }
+                            }
+                        } catch(e) {}
+
+                        channelData[sample] = sampleVal;
+                        audioPhase += (baseHz * fValue) / audioCtx.sampleRate;
+                    }
+                };
+
+                gainNode.gain.setValueAtTime(0.3, audioCtx.currentTime);
+
+                scriptNode.connect(gainNode);
+                gainNode.connect(audioCtx.destination);
+
+                playBtn.textContent = "ストップ";
+                isPlaying = true;
+            } else {
+                scriptNode.disconnect();
+                gainNode.disconnect();
+                isPlaying = false;
+                playBtn.textContent = "音を鳴らす / 止める";
+            }
+        }
+
+        freqSlider.addEventListener('input', (e) => { 
+            const fValue = parseFloat(e.target.value);
+            freqVal.textContent = `${fValue} (${Math.round(baseHz * fValue)} Hz)`; 
+        });
+        ampSlider.addEventListener('input', (e) => { ampVal.textContent = e.target.value; });
+
+        updateEqBtn.addEventListener('click', updateAllEquations);
+        playBtn.addEventListener('click', toggleAudio);
+        
+        eqInputs.forEach(input => {
+            input.addEventListener('keypress', (e) => { if (e.key === 'Enter') updateAllEquations(); });
+        });
+
+        freqVal.textContent = `${freqSlider.value} (${Math.round(baseHz * freqSlider.value)} Hz)`;
+
+        animate();
+    </script>
+</body>
+</html>
